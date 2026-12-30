@@ -43,6 +43,11 @@ logging.basicConfig(
 )
 log = logging.getLogger("tg2drive")
 
+# Pyrogram captures the event loop when Client is created; create and reuse
+# one loop so storage does not attach to a different loop at startup.
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+
 app = Client(
     "tg2drive",
     api_id=config.API_ID or 0,
@@ -535,4 +540,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    loop.run_until_complete(main())
