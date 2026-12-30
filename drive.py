@@ -13,6 +13,7 @@ import threading
 import time
 
 import config
+import oauth_store
 
 log = logging.getLogger("tg2drive.drive")
 SCOPES = ["https://www.googleapis.com/auth/drive"]
@@ -28,13 +29,15 @@ class DriveError(Exception):
 
 
 def _credentials():
-    # Option 1: OAuth refresh token (personal Drive) - best for env-only hosts.
-    if config.GOOGLE_CLIENT_ID and config.GOOGLE_CLIENT_SECRET and config.GOOGLE_REFRESH_TOKEN:
+    # Option 1: OAuth refresh token (personal Drive). Token comes from
+    # GOOGLE_REFRESH_TOKEN env, or from MongoDB after /drive_login.
+    refresh_token = config.GOOGLE_REFRESH_TOKEN or oauth_store.load_refresh_token()
+    if config.GOOGLE_CLIENT_ID and config.GOOGLE_CLIENT_SECRET and refresh_token:
         from google.oauth2.credentials import Credentials
 
         return Credentials(
             token=None,
-            refresh_token=config.GOOGLE_REFRESH_TOKEN,
+            refresh_token=refresh_token,
             token_uri="https://oauth2.googleapis.com/token",
             client_id=config.GOOGLE_CLIENT_ID,
             client_secret=config.GOOGLE_CLIENT_SECRET,
@@ -67,10 +70,27 @@ def _credentials():
         )
 
     raise DriveError(
-        "No Google Drive login configured. Set GOOGLE_CLIENT_ID + "
-        "GOOGLE_CLIENT_SECRET + GOOGLE_REFRESH_TOKEN, or TOKEN_PICKLE_B64, "
-        "or SERVICE_ACCOUNT_JSON_B64."
+        "Google Drive is not logged in yet. Send /drive_login to the bot "
+        "and tap Allow, or set GOOGLE_REFRESH_TOKEN."
     )
+
+
+def is_logged_in():
+    if config.GOOGLE_REFRESH_TOKEN or oauth_store.load_refresh_token():
+        return True
+    return bool(
+        config.TOKEN_PICKLE_B64
+        or os.path.exists("token.pickle")
+        or config.SERVICE_ACCOUNT_JSON_B64
+        or os.path.exists(config.SERVICE_ACCOUNT_FILE)
+    )
+
+
+def reset_service():
+    """Drop the cached Drive service after a fresh /drive_login."""
+    global _service
+    with _service_lock:
+        _service = None
 
 
 _service = None

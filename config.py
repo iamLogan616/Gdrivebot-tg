@@ -51,6 +51,11 @@ GOOGLE_CLIENT_ID = _get("GOOGLE_CLIENT_ID")
 GOOGLE_CLIENT_SECRET = _get("GOOGLE_CLIENT_SECRET")
 GOOGLE_REFRESH_TOKEN = _get("GOOGLE_REFRESH_TOKEN")
 
+# /drive_login method: bot gets + saves the refresh token itself.
+# BASE_URL is the public Koyeb URL, e.g. https://your-app.koyeb.app
+BASE_URL = _get("BASE_URL").rstrip("/")
+MONGODB_URI = _get("MONGODB_URI", "DATABASE_URL")
+
 # Drive auth option 2: base64 of token.pickle, or a token.pickle file in app dir
 TOKEN_PICKLE_B64 = _get("TOKEN_PICKLE_B64")
 
@@ -76,13 +81,15 @@ def validate():
         problems.append("API_HASH (or TELEGRAM_HASH) is missing")
     if not OWNER_ID:
         problems.append("OWNER_ID is missing")
-    has_refresh = bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET and GOOGLE_REFRESH_TOKEN)
+    has_client = bool(GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET)
     has_pickle = bool(TOKEN_PICKLE_B64) or os.path.exists("token.pickle")
     has_sa = bool(SERVICE_ACCOUNT_JSON_B64) or os.path.exists(SERVICE_ACCOUNT_FILE)
-    if not (has_refresh or has_pickle or has_sa):
+    # Client ID + Secret alone is enough to start: the owner then sends
+    # /drive_login and the bot saves the refresh token in MongoDB.
+    if not (has_client or has_pickle or has_sa):
         problems.append(
             "Google Drive login is missing: set GOOGLE_CLIENT_ID + "
-            "GOOGLE_CLIENT_SECRET + GOOGLE_REFRESH_TOKEN (personal Drive), "
+            "GOOGLE_CLIENT_SECRET (then send /drive_login to the bot), "
             "or TOKEN_PICKLE_B64, or SERVICE_ACCOUNT_JSON_B64 (Shared Drive)"
         )
     return problems

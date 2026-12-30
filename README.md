@@ -28,28 +28,29 @@ Create/open the Drive folder uploads should go to. From its link
 
 Then pick **one** login method:
 
-### Option 1 — Personal Drive refresh token (recommended)
+### Option 1 — /drive_login (easiest, no token copying)
 
-1. [Google Cloud Console](https://console.cloud.google.com/) → new project
-2. **APIs & Services → Library** → enable **Google Drive API**
-3. **OAuth consent screen** → External → fill app name/email → add your own
-   Google account as a test user → then **Publish app** (important: in
-   "Testing" mode refresh tokens expire after 7 days)
-4. **Credentials → Create credentials → OAuth client ID**
-   - Phone-only route: type **Web application**, add redirect URI
-     `https://developers.google.com/oauthplayground`
-   - PC route: type **Desktop app**, download `credentials.json`
-5. Get the refresh token:
-   - Phone: open [OAuth Playground](https://developers.google.com/oauthplayground),
-     tap the gear ⚙️ → tick **Use your own OAuth credentials** → paste Client
-     ID + Secret → in the scope box enter
-     `https://www.googleapis.com/auth/drive` → **Authorize APIs** → sign in
-     with your Drive account → **Exchange authorization code for tokens** →
-     copy the **Refresh token**
-   - PC: put `credentials.json` in this folder and run
-     `python generate_refresh_token.py`
-6. Set env vars `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
-   `GOOGLE_REFRESH_TOKEN`
+Deploy first with only `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` for
+Google (plus `BASE_URL` = your public Koyeb URL, e.g.
+`https://your-app.koyeb.app`, and `MONGODB_URI`). In Google Cloud, the
+OAuth client's **Authorized redirect URI** must be exactly:
+
+```
+https://your-app.koyeb.app/oauth/callback
+```
+
+Then send `/drive_login` to your bot → tap **Log in to Google Drive** →
+choose your Drive account → **Allow**. The bot saves the refresh token
+itself in MongoDB (never in chat), so redeploys keep the login.
+No OAuth Playground, no copying `GOOGLE_REFRESH_TOKEN`.
+
+Use Google's **Personal mode** (only your own account, no domain, no
+Publish app, no 7-day expiry) or an External + Testing client with your
+Gmail added as a test user. Enable **Google Drive API** in the project.
+
+Manual alternative: set `GOOGLE_REFRESH_TOKEN` from OAuth Playground
+instead of using `/drive_login` (then `BASE_URL`/`MONGODB_URI` are not
+needed).
 
 ### Option 2 — token.pickle (AZML/WZML style)
 
@@ -87,7 +88,10 @@ then `python bot.py` (set env vars first).
 | `OWNER_ID` | ✅ | Your Telegram user ID |
 | `AUTHORIZED_IDS` | – | Extra allowed user/chat IDs |
 | `GDRIVE_ID` | – | Folder/Shared Drive ID or `root` (default) |
-| `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` + `GOOGLE_REFRESH_TOKEN` | one login option | Personal Drive |
+| `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | ✅ for /drive_login | Personal Drive |
+| `BASE_URL` | ✅ for /drive_login | Public Koyeb URL, no trailing slash |
+| `MONGODB_URI` | ✅ for /drive_login | Saves Drive login across redeploys |
+| `GOOGLE_REFRESH_TOKEN` | – | Manual alternative to /drive_login |
 | `TOKEN_PICKLE_B64` | one login option | Base64 token.pickle |
 | `SERVICE_ACCOUNT_JSON_B64` | one login option | Shared Drive |
 | `MAX_FILE_SIZE_GB` | – | Reject bigger files (0 = no limit) |
@@ -112,6 +116,6 @@ then `python bot.py` (set env vars first).
 | Bot exits, log says config missing | Add the named env var, redeploy |
 | "Drive folder ID is not accessible" | Wrong `GDRIVE_ID`, or that Drive account can't open the folder |
 | Upload fails HTTP 403 (service account) | You used a personal folder; service accounts need a Shared Drive |
-| Refresh token stops after ~7 days | OAuth consent screen still in Testing — publish the app, redo step 2 |
+| Refresh token stops after ~7 days | Client was made in External + Testing mode — redo Option 1 in Personal mode with a new project |
 | "Not enough server disk" | Bigger instance/disk, or smaller file |
 | Bot ignores you | Your ID is not `OWNER_ID`/`AUTHORIZED_IDS` |

@@ -5,7 +5,11 @@ any file with /mirror. One transfer at a time (small-host friendly):
 download from Telegram to disk, resumable-upload to Drive, delete local copy.
 """
 import asyncio
+import json
 import logging
+import secrets
+import urllib.parse
+import urllib.request
 import os
 import shutil
 import sys
@@ -23,6 +27,7 @@ from pyrogram.types import (
 
 import config
 import drive
+import oauth_store
 from utils import (
     extract_drive_id,
     human_size,
@@ -146,9 +151,64 @@ HELP_TEXT = (
     "/mirror — upload to your Drive folder\n"
     "/mirror -n New.Name.mkv — rename, then upload\n"
     "/mirror -id <folder link> — upload to another folder\n\n"
+    "/drive_login — log in to Google Drive (one tap Allow)\n"
     "/status — show running transfer\n"
     "/cancel — cancel your transfer"
 )
+
+
+# One-time OAuth state values for /drive_login: state -> expiry time.
+_oauth_states = {}
+
+
+def drive_login_url():
+    state = secrets.token_urlsafe(24)
+    _oauth_states[state] = time.time() + 600  # 10 minutes
+    params = {
+        "client_id": config.GOOGLE_CLIENT_ID,
+        "redirect_uri": f"{config.BASE_URL}/oauth/callback",
+        "response_type": "code",
+        "scope": "https://www.googleapis.com/auth/drive",
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": state,
+    }
+    return "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params)
+
+
+@app.on_message(filters.command("drive_login") & authorized)
+async def drive_login_handler(_, message):
+    missing = [
+        name for name, value in (
+            ("GOOGLE_CLIENT_ID", config.GOOGLE_CLIENT_ID),
+            ("GOOGLE_CLIENT_SECRET", config.GOOGLE_CLIENT_SECRET),
+            ("BASE_URL", config.BASE_URL),
+            ("MONGODB_URI", config.MONGODB_URI),
+        ) if not value
+    ]
+    if missing:
+        await message.reply_text(
+            "⚠️ Add these variables in Koyeb first, then redeploy:\n"
+            + "\n".join(f"• {name}" for name in missing)
+        )
+        return
+    if await asyncio.to_thread(drive.is_logged_in):
+        await message.reply_text(
+            "✅ Google Drive is already logged in. Send me a file to test.\n"
+            "To log in again with another account, tap below anyway.",
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("☁️ Log in to Drive again", url=drive_login_url())]]
+            ),
+        )
+        return
+    await message.reply_text(
+        "Tap below, choose your Drive Google account, tap Allow.\n"
+        "Then come back here and send a small file to test.",
+        reply_markup=InlineKeyboardMarkup(
+            [[InlineKeyboardButton("☁️ Log in to Google Drive", url=drive_login_url())]]
+        ),
+    )
+
 
 
 @app.on_message(filters.command(["start", "help"]))
@@ -194,6 +254,12 @@ async def start_transfer(client, file_message, user_id, new_name="", drive_id=""
         name = new_name + os.path.splitext(original_name)[1]
     name = safe_filename(name, original_name)
     drive_id = extract_drive_id(drive_id) if drive_id else config.GDRIVE_ID
+
+    if not await asyncio.to_thread(drive.is_logged_in):
+        await file_message.reply_text(
+            "☁️ Google Drive is not logged in yet. Send /drive_login first."
+        )
+        return
 
     if config.MAX_FILE_SIZE_GB and size > config.MAX_FILE_SIZE_GB * 1024 ** 3:
         await file_message.reply_text(
@@ -374,13 +440,55 @@ def start_health_server():
         return
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            body = b"tg-to-drive bot running"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain")
+        def _reply(self, status, text):
+            body = text.encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/oauth/callback":
+                self._oauth_callback(parsed)
+                return
+            self._reply(200, "tg-to-drive bot running")
+
+        def _oauth_callback(self, parsed):
+            query = urllib.parse.parse_qs(parsed.query)
+            code = (query.get("code") or [""])[0]
+            state = (query.get("state") or [""])[0]
+            expiry = _oauth_states.pop(state, 0)
+            if not code or not expiry or expiry < time.time():
+                self._reply(400, "<h2>Login link expired.</h2>"
+                                 "<p>Send /drive_login to the bot again.</p>")
+                return
+            try:
+                data = urllib.parse.urlencode({
+                    "code": code,
+                    "client_id": config.GOOGLE_CLIENT_ID,
+                    "client_secret": config.GOOGLE_CLIENT_SECRET,
+                    "redirect_uri": f"{config.BASE_URL}/oauth/callback",
+                    "grant_type": "authorization_code",
+                }).encode()
+                request = urllib.request.Request(
+                    "https://oauth2.googleapis.com/token", data=data
+                )
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    tokens = json.loads(response.read().decode())
+                refresh_token = tokens.get("refresh_token", "")
+                if not refresh_token:
+                    raise RuntimeError("Google sent no refresh token")
+                oauth_store.save_refresh_token(refresh_token)
+                drive.reset_service()
+            except Exception:
+                log.exception("Drive OAuth callback failed")
+                self._reply(500, "<h2>Drive login failed.</h2>"
+                                 "<p>Send /drive_login to the bot and try again.</p>")
+                return
+            self._reply(200, "<h2>✅ Google Drive login saved.</h2>"
+                             "<p>Go back to Telegram and send a small file to test.</p>")
 
         def log_message(self, *args):
             pass
@@ -405,6 +513,7 @@ async def main():
     try:
         await app.set_bot_commands(
             [
+                BotCommand("drive_login", "Log in to Google Drive"),
                 BotCommand("mirror", "Reply to a file: upload it to Drive"),
                 BotCommand("status", "Show running transfer"),
                 BotCommand("cancel", "Cancel your transfer"),
@@ -413,11 +522,14 @@ async def main():
         )
     except Exception:
         log.warning("Could not set bot commands", exc_info=True)
-    try:
-        await asyncio.to_thread(drive.check_folder, config.GDRIVE_ID)
-        log.info("Drive folder check OK (%s)", config.GDRIVE_ID)
-    except Exception as exc:
-        log.warning("Drive folder check failed: %s", exc)
+    if await asyncio.to_thread(drive.is_logged_in):
+        try:
+            await asyncio.to_thread(drive.check_folder, config.GDRIVE_ID)
+            log.info("Drive folder check OK (%s)", config.GDRIVE_ID)
+        except Exception as exc:
+            log.warning("Drive folder check failed: %s", exc)
+    else:
+        log.warning("Drive not logged in yet: owner should send /drive_login")
     await idle()
     await app.stop()
 
